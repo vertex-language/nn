@@ -66,11 +66,14 @@ implement AttentionConfig {
     }
 }
 
+enum QkvProj<T: Float> {
+    Separate(Linear<T>, Linear<T>, Linear<T>)
+    Fused(Weight)
+}
+
 /// Multi-head attention, with rotary positions and an optional cache.
 public struct Attention<T: Float> {
-    q: Linear<T>
-    k: Linear<T>
-    v: Linear<T>
+    qkv: QkvProj<T>
     out: Linear<T>
     qNorm: Option<RmsNorm<T>>
     kNorm: Option<RmsNorm<T>>
@@ -100,7 +103,15 @@ implement<T: Float> Attention<T> {
             Some((a, b)) => (Some(a), Some(b))
             None => (None, None)
         }
-        Attention { q, k, v, out, qNorm, kNorm, config: *config, opts }
+        let qkv = if config.headDim <= 256 && q.bias().isNone() && k.bias().isNone() && v.bias().isNone() {
+            match Weight.concatRows(&[q.weight(), k.weight(), v.weight()]) {
+                Some(w) => QkvProj.Fused(w)
+                None => QkvProj.Separate(q, k, v)
+            }
+        } else {
+            QkvProj.Separate(q, k, v)
+        }
+        Attention { qkv, out, qNorm, kNorm, config: *config, opts }
     }
 
     /// Loads `q_proj`, `k_proj`, `v_proj` and `o_proj`, with biases where the
@@ -126,30 +137,84 @@ implement<T: Float> Attention<T> {
 
     /// Attention within `x`, `[batch, seq, hidden]`, and nothing before it.
     public func forward(&self, x: &Tensor<T>, turn: &Rotation) -> Tensor<T> {
-        let (q, k, v) = self.project(x, turn)
-        self.join(tensor.sdpa(&q, &k, &v, &self.opts))
-    }
-
-    /// Adds `x` to the cache, and attends over everything in it. `turn` must
-    /// start at the cache's length before the step, and the cache must have
-    /// room: see `KvCache.reserve`.
-    public func forwardCached(&self, x: &Tensor<T>, turn: &Rotation, cache: &mut KvCache, layer: uint) -> Tensor<T> {
-        let (q, k, v) = self.project(x, turn)
-        cache.append(layer, &k, &v)
-        self.join(cache.attend(layer, &q, &self.opts))
-    }
-
-    /// Q, K and V as `[batch, seq, heads, headDim]`, normalized and rotated.
-    func project(&self, x: &Tensor<T>, turn: &Rotation) -> (Tensor<T>, Tensor<T>, Tensor<T>) {
         let s = x.shape()
         if s.rank() != 3 {
             panic("nn: attention needs [batch, seq, hidden], and got {}", s)
         }
         let (batch, seq) = (s.dim(0), s.dim(1))
         let c = &self.config
-        var q = self.q.forward(x).reshape(&[batch, seq, c.heads, c.headDim])
-        var k = self.k.forward(x).reshape(&[batch, seq, c.kvHeads, c.headDim])
-        let v = self.v.forward(x).reshape(&[batch, seq, c.kvHeads, c.headDim])
+        match &self.qkv {
+            QkvProj.Fused(w) => {
+                let qkv = w.linear(x)
+                let dev = x.device()
+                var k = tensor.on(dev).zeros<T>(&[batch, seq, c.kvHeads, c.headDim])
+                var v = tensor.on(dev).zeros<T>(&[batch, seq, c.kvHeads, c.headDim])
+                let qNormW = match &self.qNorm { Some(n) => Some(n.weight()); None => None }
+                let kNormW = match &self.kNorm { Some(n) => Some(n.weight()); None => None }
+                let eps = match &self.qNorm {
+                    Some(n) => n.eps()
+                    None => match &self.kNorm { Some(n) => n.eps(); None => 1.0e-6f32 }
+                }
+                let q = tensor.qkvPostRopeCache(
+                    &qkv, qNormW, kNormW, eps, turn.table(), turn.start(), turn.pairing(),
+                    c.heads, c.kvHeads, c.headDim, &mut k, &mut v, 0,
+                )
+                self.join(tensor.sdpa(&q, &k, &v, &self.opts))
+            }
+            QkvProj.Separate(ql, kl, vl) => {
+                let (q, k, v) = self.projectSeparate(x, turn, ql, kl, vl)
+                self.join(tensor.sdpa(&q, &k, &v, &self.opts))
+            }
+        }
+    }
+
+    /// Adds `x` to the cache, and attends over everything in it. `turn` must
+    /// start at the cache's length before the step, and the cache must have
+    /// room: see `KvCache.reserve`.
+    public func forwardCached(&self, x: &Tensor<T>, turn: &Rotation, cache: &mut KvCache, layer: uint) -> Tensor<T> {
+        match &self.qkv {
+            QkvProj.Fused(w) => {
+                let s = x.shape()
+                if s.rank() != 3 {
+                    panic("nn: attention needs [batch, seq, hidden], and got {}", s)
+                }
+                let qkv = w.linear(x)
+                let q = cache.appendQkvFused(layer, &qkv, &self.qNorm, &self.kNorm, turn, &self.config)
+                self.join(cache.attend(layer, &q, &self.opts))
+            }
+            QkvProj.Separate(ql, kl, vl) => {
+                let (q, k, v) = self.projectSeparate(x, turn, ql, kl, vl)
+                cache.append(layer, &k, &v)
+                self.join(cache.attend(layer, &q, &self.opts))
+            }
+        }
+    }
+
+    /// Graph-capturable single-token cached attention reading `[id, pos, kvLen, 0]`
+    /// from `state`. Returns `None` if this layer's shape doesn't support indirect capture.
+    public func forwardCachedIndirect(&self, x: &Tensor<T>, turn: &Rotation, state: &Tensor<uint32>, cache: &mut KvCache, layer: uint) -> Option<Tensor<T>> {
+        match &self.qkv {
+            QkvProj.Fused(w) => {
+                let qkv = w.linear(x)
+                let q = cache.appendQkvIndirect(layer, &qkv, &self.qNorm, &self.kNorm, turn, state, &self.config)
+                let y = cache.attendIndirect(layer, &q, state, &self.opts)?
+                Some(self.join(y))
+            }
+            QkvProj.Separate(_, _, _) => None
+        }
+    }
+
+    /// Q, K and V as `[batch, seq, heads, headDim]`, normalized and rotated.
+    func projectSeparate(&self, x: &Tensor<T>, turn: &Rotation, ql: &Linear<T>, kl: &Linear<T>, vl: &Linear<T>) -> (Tensor<T>, Tensor<T>, Tensor<T>) {
+        let s = x.shape()
+        if s.rank() != 3 {
+            panic("nn: attention needs [batch, seq, hidden], and got {}", s)
+        }
+        let (batch, seq) = (s.dim(0), s.dim(1))
+        let c = &self.config
+        var q = ql.forward(x).reshape(&[batch, seq, c.heads, c.headDim])
+        var k = kl.forward(x).reshape(&[batch, seq, c.kvHeads, c.headDim])
+        let v = vl.forward(x).reshape(&[batch, seq, c.kvHeads, c.headDim])
         if let Some(n) = &self.qNorm {
             q = n.forward(&q)
         }

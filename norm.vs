@@ -27,6 +27,19 @@ implement<T: Float> RmsNorm<T> {
     public func load(w: &WeightLoader, dim: uint, eps: float32) -> Result<RmsNorm<T>> {
         Ok(RmsNorm.new(w.dense<float32>("weight", &[dim])?, eps))
     }
+
+    /// Fused residual add + RMSNorm: returns `(x + delta, rmsNorm(x + delta))`.
+    public func addForward(&self, x: &Tensor<T>, delta: &Tensor<T>) -> (Tensor<T>, Tensor<T>) {
+        tensor.addRmsNorm(x, delta, &self.weight, self.eps)
+    }
+
+    internal func weight(&self) -> &Tensor<float32> {
+        &self.weight
+    }
+
+    internal func eps(&self) -> float32 {
+        self.eps
+    }
 }
 
 implement<T: Float> Module<T> for RmsNorm<T> {

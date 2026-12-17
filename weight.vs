@@ -109,6 +109,59 @@ implement Weight {
         }
     }
 
+    /// Single row `id` as `[1, 1, dim]` converted to `T` (zero host allocation/H2D).
+    public func takeOne<T: Float>(&self, id: uint32) -> Tensor<T> {
+        match self {
+            Weight.F32(t) => tensor.embedOne<T, float32>(t, id)
+            Weight.F16(t) => tensor.embedOne<T, float16>(t, id)
+            Weight.BF16(t) => tensor.embedOne<T, bfloat16>(t, id)
+        }
+    }
+
+    /// Graph-capturable single-row lookup reading `id = state[0]` on GPU.
+    public func takeIndirect<T: Float>(&self, state: &Tensor<uint32>) -> Tensor<T> {
+        match self {
+            Weight.F32(t) => tensor.embedOneIndirect<T, float32>(t, state)
+            Weight.F16(t) => tensor.embedOneIndirect<T, float16>(t, state)
+            Weight.BF16(t) => tensor.embedOneIndirect<T, bfloat16>(t, state)
+        }
+    }
+
+    /// Concatenates 2D weights of the same encoding and input width along axis 0.
+    internal func concatRows(parts: &[&Weight]) -> Option<Weight> {
+        if parts.isEmpty() {
+            return None
+        }
+        let enc = parts[0].encoding()
+        let firstShape = parts[0].shape()
+        if firstShape.rank() != 2 {
+            return None
+        }
+        let inputs = firstShape.dim(1)
+        var totalRows: uint = 0
+        for p in parts {
+            if p.encoding() != enc || p.shape().rank() != 2 || p.shape().dim(1) != inputs {
+                return None
+            }
+            totalRows += p.shape().dim(0)
+        }
+        let dev = match parts[0] {
+            Weight.F32(t) => t.device()
+            Weight.F16(t) => t.device()
+            Weight.BF16(t) => t.device()
+        }
+        var out = match Weight.zeros(enc, &[totalRows, inputs], dev, "fused weight") {
+            Ok(w) => w
+            Err(_) => return None
+        }
+        var rowOff: uint = 0
+        for p in parts {
+            out.writeWeightAt(0, rowOff, *p)
+            rowOff += p.shape().dim(0)
+        }
+        Some(out)
+    }
+
     /// `x @ selfᵀ`, for a weight of shape `[outputs, inputs]`.
     public func linear<T: Float>(&self, x: &Tensor<T>) -> Tensor<T> {
         match self {

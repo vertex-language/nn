@@ -131,6 +131,13 @@ implement KvCache {
         self.truncate(0)
     }
 
+    /// Advances every layer's logical token count by `delta` (after a replayed GPU graph step).
+    public func advanceAll(&mut self, delta: uint) {
+        for l in &mut self.layers {
+            l.len += delta
+        }
+    }
+
     /// Adds `k` and `v`, `[batch, seq, kvHeads, headDim]`, to a layer. Panics if
     /// there's no room: `reserve` first.
     public func append<T: Float>(&mut self, layer: uint, k: &Tensor<T>, v: &Tensor<T>) {
@@ -144,6 +151,49 @@ implement KvCache {
         l.len += seq
     }
 
+    /// Fused Q/K RMSNorm + RoPE + KV-cache write directly from a concatenated
+    /// `qkv [batch, seq, (heads + 2*kvHeads) * headDim]` tensor. Returns `q`.
+    internal func appendQkvFused<T: Float>(
+        &mut self,
+        layer: uint,
+        qkv: &Tensor<T>,
+        qNorm: &Option<RmsNorm<T>>,
+        kNorm: &Option<RmsNorm<T>>,
+        turn: &Rotation,
+        config: &AttentionConfig,
+    ) -> Tensor<T> {
+        let l = &mut self.layers[layer]
+        let seq = qkv.shape().dim(1)
+        let capacity = l.keys.shape().dim(1)
+        if seq > capacity - l.len {
+            panic("nn: no room for {} more tokens in a cache holding {} of {}; call reserve first", seq, l.len, capacity)
+        }
+        let pos = l.len
+        let qNormW = match qNorm { Some(n) => Some(n.weight()); None => None }
+        let kNormW = match kNorm { Some(n) => Some(n.weight()); None => None }
+        let eps = match qNorm {
+            Some(n) => n.eps()
+            None => match kNorm { Some(n) => n.eps(); None => 1.0e-6f32 }
+        }
+        let q = match (&mut l.keys, &mut l.values) {
+            (Weight.F32(kc), Weight.F32(vc)) => tensor.qkvPostRopeCache(
+                qkv, qNormW, kNormW, eps, turn.table(), turn.start(), turn.pairing(),
+                config.heads, config.kvHeads, config.headDim, kc, vc, pos,
+            )
+            (Weight.F16(kc), Weight.F16(vc)) => tensor.qkvPostRopeCache(
+                qkv, qNormW, kNormW, eps, turn.table(), turn.start(), turn.pairing(),
+                config.heads, config.kvHeads, config.headDim, kc, vc, pos,
+            )
+            (Weight.BF16(kc), Weight.BF16(vc)) => tensor.qkvPostRopeCache(
+                qkv, qNormW, kNormW, eps, turn.table(), turn.start(), turn.pairing(),
+                config.heads, config.kvHeads, config.headDim, kc, vc, pos,
+            )
+            _ => panic("nn: a cache's keys and values have the same type")
+        }
+        l.len += seq
+        q
+    }
+
     /// Attention of `q` over a layer's tokens.
     public func attend<T: Float>(&self, layer: uint, q: &Tensor<T>, opts: &SdpaOptions) -> Tensor<T> {
         let l = &self.layers[layer]
@@ -152,6 +202,54 @@ implement KvCache {
             (Weight.F32(k), Weight.F32(v)) => tensor.sdpa(q, k, v, &opts)
             (Weight.F16(k), Weight.F16(v)) => tensor.sdpa(q, k, v, &opts)
             (Weight.BF16(k), Weight.BF16(v)) => tensor.sdpa(q, k, v, &opts)
+            _ => panic("nn: a cache's keys and values have the same type")
+        }
+    }
+
+    /// Graph-capturable fused Q/K norm + RoPE + KV write reading `pos = state[1]`.
+    internal func appendQkvIndirect<T: Float>(
+        &mut self,
+        layer: uint,
+        qkv: &Tensor<T>,
+        qNorm: &Option<RmsNorm<T>>,
+        kNorm: &Option<RmsNorm<T>>,
+        turn: &Rotation,
+        state: &Tensor<uint32>,
+        config: &AttentionConfig,
+    ) -> Tensor<T> {
+        let l = &mut self.layers[layer]
+        let qNormW = match qNorm { Some(n) => Some(n.weight()); None => None }
+        let kNormW = match kNorm { Some(n) => Some(n.weight()); None => None }
+        let eps = match qNorm {
+            Some(n) => n.eps()
+            None => match kNorm { Some(n) => n.eps(); None => 1.0e-6f32 }
+        }
+        let q = match (&mut l.keys, &mut l.values) {
+            (Weight.F32(kc), Weight.F32(vc)) => tensor.qkvPostRopeCacheIndirect(
+                qkv, qNormW, kNormW, eps, turn.table(), state, turn.pairing(),
+                config.heads, config.kvHeads, config.headDim, kc, vc,
+            )
+            (Weight.F16(kc), Weight.F16(vc)) => tensor.qkvPostRopeCacheIndirect(
+                qkv, qNormW, kNormW, eps, turn.table(), state, turn.pairing(),
+                config.heads, config.kvHeads, config.headDim, kc, vc,
+            )
+            (Weight.BF16(kc), Weight.BF16(vc)) => tensor.qkvPostRopeCacheIndirect(
+                qkv, qNormW, kNormW, eps, turn.table(), state, turn.pairing(),
+                config.heads, config.kvHeads, config.headDim, kc, vc,
+            )
+            _ => panic("nn: a cache's keys and values have the same type")
+        }
+        l.len += 1
+        q
+    }
+
+    /// Graph-capturable Split-K FlashDecoding reading `kvLen = state[2]`.
+    internal func attendIndirect<T: Float>(&self, layer: uint, q: &Tensor<T>, state: &Tensor<uint32>, opts: &SdpaOptions) -> Option<Tensor<T>> {
+        let l = &self.layers[layer]
+        match (&l.keys, &l.values) {
+            (Weight.F32(k), Weight.F32(v)) => tensor.sdpaDecodeIndirect(q, k, v, state, opts)
+            (Weight.F16(k), Weight.F16(v)) => tensor.sdpaDecodeIndirect(q, k, v, state, opts)
+            (Weight.BF16(k), Weight.BF16(v)) => tensor.sdpaDecodeIndirect(q, k, v, state, opts)
             _ => panic("nn: a cache's keys and values have the same type")
         }
     }

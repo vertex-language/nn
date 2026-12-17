@@ -29,6 +29,16 @@ implement Embedding {
         self.weight.take(ids)
     }
 
+    /// Single-token lookup as `[1, 1, dim]` without host allocation or H2D copy.
+    public func forwardOne<T: Float>(&self, id: uint32) -> Tensor<T> {
+        self.weight.takeOne(id)
+    }
+
+    /// Graph-capturable single-token lookup reading `id = state[0]` on GPU.
+    public func forwardIndirect<T: Float>(&self, state: &Tensor<uint32>) -> Tensor<T> {
+        self.weight.takeIndirect(state)
+    }
+
     /// Scores `x` against every row: the output layer of a model that shares
     /// its embedding instead of storing an `lm_head`.
     public func asLinear<T: Float>(&self, x: &Tensor<T>) -> Tensor<T> {
