@@ -73,6 +73,11 @@ implement KvCache {
         Ok(KvCache { layers, opts: *opts, device: device.clone() })
     }
 
+    /// A cache with no layers and no memory, to stand in for one moved away.
+    public func empty(device: &gpu.Device) -> KvCache {
+        KvCache { layers: Vec.new(), opts: CacheOptions.new(0, 0, 0, 0), device: device.clone() }
+    }
+
     /// Tokens every layer holds.
     public func len(&self) -> uint {
         self.layers.iter().map(func(l) { l.len }).min().unwrapOr(0)
