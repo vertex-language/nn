@@ -64,13 +64,13 @@ public struct KvCache {
 }
 
 implement KvCache {
-    public func new(opts: &CacheOptions, device: &gpu.Device) -> Result<KvCache> {
+    public func new(opts: &CacheOptions, device: &gpu.Device) raises Error -> KvCache {
         let capacity = opts.initialLen.min(opts.maxLen)
         var layers: Vec<LayerCache> = Vec.withCapacity(opts.layers)
         for _ in 0..opts.layers {
             layers.push(newLayer(opts, capacity, device)?)
         }
-        Ok(KvCache { layers, opts: *opts, device: device.clone() })
+        KvCache { layers, opts: *opts, device: device.clone() }
     }
 
     /// A cache with no layers and no memory, to stand in for one moved away.
@@ -99,14 +99,14 @@ implement KvCache {
 
     /// Makes room for `extra` more tokens, doubling the capacity as needed.
     /// Call it before each step. An `Err` leaves the cache usable as it was.
-    public func reserve(&mut self, extra: uint) -> Result<()> {
+    public func reserve(&mut self, extra: uint) raises Error {
         let needed = self.len() + extra
         if needed > self.opts.maxLen {
-            return Err(Error.ContextFull { needed, max: self.opts.maxLen })
+            raise Error.ContextFull { needed, max: self.opts.maxLen }
         }
         let have = self.capacity()
         if needed <= have {
-            return Ok(())
+            return
         }
         let capacity = needed.max(have * 2).min(self.opts.maxLen)
         for l in &mut self.layers {
@@ -120,7 +120,6 @@ implement KvCache {
             bigger.len = l.len
             *l = bigger
         }
-        Ok(())
     }
 
     /// Forgets everything after the first `n` tokens, such as to reuse a
@@ -260,11 +259,11 @@ implement KvCache {
     }
 }
 
-func newLayer(opts: &CacheOptions, capacity: uint, device: &gpu.Device) -> Result<LayerCache> {
+func newLayer(opts: &CacheOptions, capacity: uint, device: &gpu.Device) raises Error -> LayerCache {
     let shape = [opts.batch, capacity, opts.kvHeads, opts.headDim]
-    Ok(LayerCache {
+    LayerCache {
         keys: Weight.zeros(opts.encoding, &shape, device, "the KV cache")?,
         values: Weight.zeros(opts.encoding, &shape, device, "the KV cache")?,
         len: 0,
-    })
+    }
 }

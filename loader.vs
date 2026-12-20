@@ -15,7 +15,7 @@ public trait WeightSource {
     /// Every weight in the source, in any order.
     func names(&self) -> Vec<string>
     func contains(&self, name: &string) -> bool
-    func get<a>(&a self, name: &string) -> Result<RawWeight<a>>
+    func get<a>(&a self, name: &string) raises Error -> RawWeight<a>
 }
 
 /// Loads weights by name from a `WeightSource` onto a device.
@@ -75,22 +75,22 @@ implement<a> WeightLoader<a> {
     }
 
     /// A weight of exactly `shape`, in the type its file has.
-    public func weight(&self, name: &string, shape: &[uint]) -> Result<Weight> {
+    public func weight(&self, name: &string, shape: &[uint]) raises Error -> Weight {
         let (label, raw) = self.raw(name)?
         checkShape(&label, &raw, shape)?
-        self.upload(&label, &raw, raw.data, shape)
+        self.upload(&label, &raw, raw.data, shape)?
     }
 
     /// A weight of exactly `shape`, converted to `T`: for small weights that
     /// aren't worth keeping in the file's type, such as norms and biases.
-    public func dense<T: Float>(&self, name: &string, shape: &[uint]) -> Result<Tensor<T>> {
-        Ok(self.weight(name, shape)?.cast<T>())
+    public func dense<T: Float>(&self, name: &string, shape: &[uint]) raises Error -> Tensor<T> {
+        self.weight(name, shape)?.cast<T>()
     }
 
     /// Entries `rows` along the first axis of a weight of exactly `shape`: one
     /// piece of several that a file stores as one, such as Q, K and V. Only
     /// those rows go to the device.
-    public func weightRows(&self, name: &string, rows: Range<uint>, shape: &[uint]) -> Result<Weight> {
+    public func weightRows(&self, name: &string, rows: Range<uint>, shape: &[uint]) raises Error -> Weight {
         let (label, raw) = self.raw(name)?
         checkShape(&label, &raw, shape)?
         if shape.isEmpty() || rows.start > rows.end || rows.end > shape[0] {
@@ -99,7 +99,7 @@ implement<a> WeightLoader<a> {
         var part = shape.toVec()
         part[0] = rows.end - rows.start
         let rowBytes = if shape[0] == 0 { 0 } else { raw.data.len() / shape[0] }
-        self.upload(&label, &raw, &raw.data[rows.start * rowBytes..rows.end * rowBytes], &part[..])
+        self.upload(&label, &raw, &raw.data[rows.start * rowBytes..rows.end * rowBytes], &part[..])?
     }
 
     /// The source's names nothing has asked for, sorted. Anything left once a
@@ -129,55 +129,57 @@ implement<a> WeightLoader<a> {
 
     /// The weight's bytes, and its name for error messages: the model's name,
     /// and the file's when that's different.
-    func raw(&self, name: &string) -> Result<(string, RawWeight<a>)> {
+    func raw(&self, name: &string) raises Error -> (string, RawWeight<a>) {
         let full = self.fullName(name)
         let inSource = self.sourceName(full.asStr())
         let label = if inSource == full { full } else { format("{full} ({inSource} in the file)") }
         if !self.source.contains(inSource.asStr()) {
-            return Err(Error.MissingWeight(label))
+            raise Error.MissingWeight(label)
         }
         let raw = self.source.get(inSource.asStr())?
         self.used.lock().insert(inSource)
-        Ok((label, raw))
+        (label, raw)
     }
 
-    func upload(&self, label: &string, raw: &RawWeight, data: &[uint8], shape: &[uint]) -> Result<Weight> {
+    func upload(&self, label: &string, raw: &RawWeight, data: &[uint8], shape: &[uint]) raises Error -> Weight {
         match raw.encoding {
-            Encoding.F32 => Ok(Weight.F32(uploadAs<float32>(self.device, label, data, shape)?))
-            Encoding.F16 => Ok(Weight.F16(uploadAs<float16>(self.device, label, data, shape)?))
-            Encoding.BF16 => Ok(Weight.BF16(uploadAs<bfloat16>(self.device, label, data, shape)?))
+            Encoding.F32 => Weight.F32(uploadAs<float32>(self.device, label, data, shape)?)
+            Encoding.F16 => Weight.F16(uploadAs<float16>(self.device, label, data, shape)?)
+            Encoding.BF16 => Weight.BF16(uploadAs<bfloat16>(self.device, label, data, shape)?)
         }
     }
 }
 
-func checkShape(label: &string, raw: &RawWeight, shape: &[uint]) -> Result<()> {
+func checkShape(label: &string, raw: &RawWeight, shape: &[uint]) raises Error {
     if &raw.shape[..] != shape {
-        return Err(Error.ShapeMismatch { name: String.from(label), expected: shape.toVec(), found: raw.shape.clone() })
+        raise Error.ShapeMismatch { name: String.from(label), expected: shape.toVec(), found: raw.shape.clone() }
     }
-    Ok(())
 }
 
 /// `data`, little-endian elements of `S`, as a tensor. Straight from the file
 /// when the bytes are aligned for `S`, and through one copy when they aren't.
-func uploadAs<S: Element>(dev: &gpu.Device, label: &string, data: &[uint8], shape: &[uint]) -> Result<Tensor<S>> {
+func uploadAs<S: Element>(dev: &gpu.Device, label: &string, data: &[uint8], shape: &[uint]) raises Error -> Tensor<S> {
     let size = sizeOf<S.Storage>()
     if data.len() % size != 0 {
-        return Err(Error.Source(format("weight {label} has {} bytes, which isn't a whole number of {}", data.len(), S.DTYPE)))
+        raise Error.Source(format("weight {label} has {} bytes, which isn't a whole number of {}", data.len(), S.DTYPE))
     }
     let n = data.len() / size
-    let r = if n == 0 {
-        tensor.on(dev).tryUpload<S>(&[], shape)
-    } else if (data.asPtr() as uint) % size == 0 {
-        // Aligned, in bounds, and any bytes are a valid number.
-        tensor.on(dev).tryUpload<S>(unsafe { slice.fromRawParts(data.asPtr() as *const S.Storage, n) }, shape)
-    } else {
-        var host: Vec<S.Storage> = Vec.withCapacity(n)
-        for i in 0..n {
-            host.push(unsafe { (data.asPtr().add(i * size) as *const S.Storage).readUnaligned() })
+    try {
+        if n == 0 {
+            tensor.on(dev).tryUpload<S>(&[], shape)?
+        } else if (data.asPtr() as uint) % size == 0 {
+            // Aligned, in bounds, and any bytes are a valid number.
+            tensor.on(dev).tryUpload<S>(unsafe { slice.fromRawParts(data.asPtr() as *const S.Storage, n) }, shape)?
+        } else {
+            var host: Vec<S.Storage> = Vec.withCapacity(n)
+            for i in 0..n {
+                host.push(unsafe { (data.asPtr().add(i * size) as *const S.Storage).readUnaligned() })
+            }
+            tensor.on(dev).tryUpload<S>(&host[..], shape)?
         }
-        tensor.on(dev).tryUpload<S>(&host[..], shape)
+    } except e {
+        raise allocError(e, label, data.len())
     }
-    r.mapErr(func(e) { allocError(e, label, data.len()) })
 }
 
 /// A failed allocation of `needed` bytes for `name`, as an `Error`.

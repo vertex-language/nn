@@ -38,12 +38,12 @@ struct FeedForward<T: Float> {
 }
 
 implement<T: Float> FeedForward<T> {
-    func load(w: &WeightLoader, dim: uint, hidden: uint) -> nn.Result<FeedForward<T>> {
-        Ok(FeedForward {
+    func load(w: &WeightLoader, dim: uint, hidden: uint) raises nn.Error -> FeedForward<T> {
+        FeedForward {
             norm: RmsNorm.load(&w.scope("norm"), dim, 1e-6)?,
             up: Linear.load(&w.scope("up_proj"), dim, hidden)?,
             down: Linear.load(&w.scope("down_proj"), hidden, dim)?,
-        })
+        }
     }
 }
 

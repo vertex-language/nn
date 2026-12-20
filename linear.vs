@@ -28,10 +28,10 @@ implement<T: Float> Linear<T> {
     }
 
     /// Loads `weight`, and `bias` if the checkpoint has one.
-    public func load(w: &WeightLoader, inputs: uint, outputs: uint) -> Result<Linear<T>> {
+    public func load(w: &WeightLoader, inputs: uint, outputs: uint) raises Error -> Linear<T> {
         let weight = w.weight("weight", &[outputs, inputs])?
         let bias = if w.has("bias") { Some(w.dense<T>("bias", &[outputs])?) } else { None }
-        Ok(Linear { weight, bias })
+        Linear { weight, bias }
     }
 
     public func weight(&self) -> &Weight {

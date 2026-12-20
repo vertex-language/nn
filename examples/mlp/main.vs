@@ -18,14 +18,14 @@ struct Mlp<T: Float> {
 }
 
 implement<T: Float> Mlp<T> {
-    func load(w: &WeightLoader) -> nn.Result<Mlp<T>> {
+    func load(w: &WeightLoader) raises nn.Error -> Mlp<T> {
         let layers = w.scope("layers")
-        Ok(Mlp {
+        Mlp {
             norm1: LayerNorm.load(&w.scope("norm1"), 8, 1e-5)?,
             up: Linear.load(&layers.at(0), 8, 16)?,
             norm2: RmsNorm.load(&w.scope("norm2"), 16, 1e-5)?,
             down: Linear.load(&layers.at(1), 16, 3)?,
-        })
+        }
     }
 }
 
@@ -39,10 +39,7 @@ implement<T: Float> Module<T> for Mlp<T> {
 func main() {
     let ckpt = safetensors.Checkpoint.openBlocking("tests/data/mlp.safetensors").expect("run this from the nn folder")
     let load = WeightLoader.new(&ckpt, tensor.defaultDevice())
-    let model = match Mlp<float32>.load(&load) {
-        Ok(m) => m
-        Err(e) => panic("{}", e)
-    }
+    let model = try { Mlp<float32>.load(&load)? } except e { panic("{}", e) }
     println("weights not used: {:?}", load.unused())
     println("{}", model.forward(&tensor.linspace<float32>(0.0, 10.0, 16).sin().reshape(&[2, 8])))
 }

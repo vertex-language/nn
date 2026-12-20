@@ -21,13 +21,13 @@ struct Block<T: Float> {
 }
 
 implement<T: Float> Block<T> {
-    func load(w: &WeightLoader, attention: &AttentionConfig) -> nn.Result<Block<T>> {
-        Ok(Block {
+    func load(w: &WeightLoader, attention: &AttentionConfig) raises nn.Error -> Block<T> {
+        Block {
             attnNorm: RmsNorm.load(&w.scope("input_layernorm"), 16, 1e-6)?,
             attn: Attention.load(&w.scope("self_attn"), attention)?,
             mlpNorm: RmsNorm.load(&w.scope("post_attention_layernorm"), 16, 1e-6)?,
             mlp: GatedMlp.load(&w.scope("mlp"), 16, 24, Activation.Silu)?,
-        })
+        }
     }
 
     func forward(&self, x: &Tensor<T>, turn: &Rotation, cache: &mut KvCache, layer: uint) -> Tensor<T> {
@@ -44,30 +44,30 @@ struct Model<T: Float> {
 }
 
 implement<T: Float> Model<T> {
-    func load(w: &WeightLoader) -> nn.Result<Model<T>> {
+    func load(w: &WeightLoader) raises nn.Error -> Model<T> {
         let w = w.scope("model")
         let attention = AttentionConfig.new(16, 4).withKvHeads(2).withHeadDim(6).withQkNorm(1e-6)
         var layers: Vec<Block<T>> = Vec.new()
         for i in 0..2 {
             layers.push(Block.load(&w.scope("layers").at(i), &attention)?)
         }
-        Ok(Model {
+        Model {
             embed: Embedding.load(&w.scope("embed_tokens"), 11, 16)?,
             layers,
             norm: RmsNorm.load(&w.scope("norm"), 16, 1e-6)?,
             rope: RotaryEmbedding.new(6, 1.0e4, RopeScaling.None, RopePairing.Halves, w.device()),
-        })
+        }
     }
 
     /// Reads `ids` after what's in the cache, and scores every next token.
-    func forward(&self, ids: &[uint32], cache: &mut KvCache) -> nn.Result<Tensor<T>> {
+    func forward(&self, ids: &[uint32], cache: &mut KvCache) raises nn.Error -> Tensor<T> {
         cache.reserve(ids.len())?
         let turn = self.rope.at(cache.len(), ids.len())
         var x: Tensor<T> = self.embed.forward(&tensor.fromSlice(ids, &[1, ids.len()]))
         for i in 0..self.layers.len() {
             x = self.layers[i].forward(&x, &turn, cache, i)
         }
-        Ok(self.embed.asLinear(&self.norm.forward(&x)))
+        self.embed.asLinear(&self.norm.forward(&x))
     }
 }
 

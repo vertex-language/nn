@@ -43,14 +43,17 @@ public enum Weight {
 
 implement Weight {
     /// Zeros of a type chosen at run time. `name` is for the error.
-    func zeros(encoding: Encoding, shape: &[uint], device: &gpu.Device, name: &string) -> Result<Weight> {
+    func zeros(encoding: Encoding, shape: &[uint], device: &gpu.Device, name: &string) raises Error -> Weight {
         let on = tensor.on(device)
-        let r = match encoding {
-            Encoding.F32 => on.tryZeros<float32>(shape).map(func(t) { Weight.F32(t) })
-            Encoding.F16 => on.tryZeros<float16>(shape).map(func(t) { Weight.F16(t) })
-            Encoding.BF16 => on.tryZeros<bfloat16>(shape).map(func(t) { Weight.BF16(t) })
+        try {
+            match encoding {
+                Encoding.F32 => Weight.F32(on.tryZeros<float32>(shape)?)
+                Encoding.F16 => Weight.F16(on.tryZeros<float16>(shape)?)
+                Encoding.BF16 => Weight.BF16(on.tryZeros<bfloat16>(shape)?)
+            }
+        } except e {
+            raise allocError(e, name, Shape.new(shape).numel() * encoding.size())
         }
-        r.mapErr(func(e) { allocError(e, name, Shape.new(shape).numel() * encoding.size()) })
     }
 
     /// `Tensor.writeAt`, converting `src`.
@@ -150,10 +153,7 @@ implement Weight {
             Weight.F16(t) => t.device()
             Weight.BF16(t) => t.device()
         }
-        var out = match Weight.zeros(enc, &[totalRows, inputs], dev, "fused weight") {
-            Ok(w) => w
-            Err(_) => return None
-        }
+        var out = Weight.zeros(enc, &[totalRows, inputs], dev, "fused weight").ok()?
         var rowOff: uint = 0
         for p in parts {
             out.writeWeightAt(0, rowOff, *p)

@@ -49,7 +49,7 @@ struct Tiny<T: Float> {
 }
 
 implement<T: Float> Tiny<T> {
-    func load(w: &WeightLoader, config: &AttentionConfig) -> nn.Result<Tiny<T>> {
+    func load(w: &WeightLoader, config: &AttentionConfig) raises nn.Error -> Tiny<T> {
         let w = w.scope("model")
         var layers: Vec<Block<T>> = Vec.new()
         for i in 0..2 {
@@ -61,12 +61,12 @@ implement<T: Float> Tiny<T> {
                 mlp: GatedMlp.load(&l.scope("mlp"), 16, 24, Activation.Silu)?,
             })
         }
-        Ok(Tiny {
+        Tiny {
             embed: Embedding.load(&w.scope("embed_tokens"), 11, 16)?,
             layers,
             norm: RmsNorm.load(&w.scope("norm"), 16, 1e-6)?,
             rope: plainRope(),
-        })
+        }
     }
 
     /// Logits for each of `ids`, after what's in `cache`.
@@ -120,6 +120,11 @@ func stepped(model: &Tiny<float32>, cache: &mut KvCache, steps: &[uint]) -> Vec<
     }
     out
 }
+
+/// How far float32 logits may differ when the same text goes through in other
+/// pieces. They reach 8.8 here, and on Metal kernels of other shapes round
+/// differently by up to 2.7e-5.
+const roundingTol: float32 = 5e-5
 
 func checkSteps(got: &[(uint, Vec<float32>)], want: &[float32], tol: float32) {
     for (at, row) in got {
@@ -175,7 +180,7 @@ func cachedEqualsUncached() {
     for c in [config().withQkNorm(1e-6), config().withMask(Mask.SlidingWindow(3))] {
         let model = tiny(&c)
         let want = model.forward(&tokens, None).toVecBlocking().unwrap()
-        for (encoding, tol) in [(Encoding.F32, 2e-5f32), (Encoding.F16, 2e-2)] {
+        for (encoding, tol) in [(Encoding.F32, roundingTol), (Encoding.F16, 2e-2)] {
             // Room for 2 tokens at first, so every run grows the cache.
             let opts = CacheOptions.new(2, 2, 6, 16).withInitialLen(2).withEncoding(encoding)
             for steps in [vec[7 as uint], vec[1, 1, 1, 1, 1, 1, 1], vec[3, 1, 3], vec[1, 6]] {
@@ -197,12 +202,12 @@ func truncateThenContinue() {
     let _ = model.forward(&[3, 1, 4, 10, 10, 10, 10, 10], Some(&mut cache))
     cache.truncate(3)
     assertEq(cache.len(), 3)
-    checkSteps(&stepped(&model, &mut cache, &[1, 3])[..], &want[..], 2e-5)
+    checkSteps(&stepped(&model, &mut cache, &[1, 3])[..], &want[..], roundingTol)
     cache.truncate(100)
     assertEq(cache.len(), 7)
     cache.clear()
     assert(cache.isEmpty())
-    checkSteps(&stepped(&model, &mut cache, &[7])[..], &want[..], 2e-5)
+    checkSteps(&stepped(&model, &mut cache, &[7])[..], &want[..], roundingTol)
 }
 
 @test

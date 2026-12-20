@@ -40,11 +40,11 @@ implement<T: Float> GatedMlp<T> {
     }
 
     /// Loads `gate_proj`, `up_proj` and `down_proj`.
-    public func load(w: &WeightLoader, dim: uint, hidden: uint, activation: Activation) -> Result<GatedMlp<T>> {
+    public func load(w: &WeightLoader, dim: uint, hidden: uint, activation: Activation) raises Error -> GatedMlp<T> {
         let gate = Linear.load(&w.scope("gate_proj"), dim, hidden)?
         let up = Linear.load(&w.scope("up_proj"), dim, hidden)?
         let down = Linear.load(&w.scope("down_proj"), hidden, dim)?
-        Ok(GatedMlp.new(gate, up, down, activation))
+        GatedMlp.new(gate, up, down, activation)
     }
 }
 

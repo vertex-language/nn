@@ -53,14 +53,14 @@ struct Mlp<T: Float> {
 }
 
 implement<T: Float> Mlp<T> {
-    func load(w: &WeightLoader) -> nn.Result<Mlp<T>> {
+    func load(w: &WeightLoader) raises nn.Error -> Mlp<T> {
         let layers = w.scope("layers")
-        Ok(Mlp {
+        Mlp {
             norm1: LayerNorm.load(&w.scope("norm1"), 8, 1e-5)?,
             up: Linear.load(&layers.at(0), 8, 16)?,
             norm2: RmsNorm.load(&w.scope("norm2"), 16, 1e-5)?,
             down: Linear.load(&layers.at(1), 16, 3)?,
-        })
+        }
     }
 }
 

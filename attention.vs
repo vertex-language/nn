@@ -116,7 +116,7 @@ implement<T: Float> Attention<T> {
 
     /// Loads `q_proj`, `k_proj`, `v_proj` and `o_proj`, with biases where the
     /// checkpoint has them, and `q_norm` and `k_norm` if the config asks.
-    public func load(w: &WeightLoader, config: &AttentionConfig) -> Result<Attention<T>> {
+    public func load(w: &WeightLoader, config: &AttentionConfig) raises Error -> Attention<T> {
         let (wide, narrow) = (config.heads * config.headDim, config.kvHeads * config.headDim)
         let norms = match config.qkNorm {
             Some(eps) => Some((
@@ -125,14 +125,14 @@ implement<T: Float> Attention<T> {
             ))
             None => None
         }
-        Ok(Attention.new(
+        Attention.new(
             config,
             Linear.load(&w.scope("q_proj"), config.hidden, wide)?,
             Linear.load(&w.scope("k_proj"), config.hidden, narrow)?,
             Linear.load(&w.scope("v_proj"), config.hidden, narrow)?,
             Linear.load(&w.scope("o_proj"), wide, config.hidden)?,
             norms,
-        ))
+        )
     }
 
     /// Attention within `x`, `[batch, seq, hidden]`, and nothing before it.
