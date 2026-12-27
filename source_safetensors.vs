@@ -17,13 +17,14 @@ implement WeightSource for safetensors.Checkpoint {
         self.info(name).isSome()
     }
 
-    func get<a>(&a self, name: &string) raises Error -> RawWeight<a> {
-        let v = try { self.tensor(name)? } except e { raise Error.Source(format("{e}")) }
+    func get<a>(&a self, name: &string) -> (RawWeight<a>, error<Error>) {
+        let (v, err) = self.tensor(name)
+        if err != nil { return (nil, Error.Source(format("{err}"))) }
         let encoding = match v.dtype() {
             safetensors.DType.F32 => Encoding.F32
             safetensors.DType.F16 => Encoding.F16
             safetensors.DType.BF16 => Encoding.BF16
-            d => raise Error.UnsupportedEncoding { name: String.from(name), encoding: String.from(d.asStr()) }
+            d => return (nil, Error.UnsupportedEncoding { name: String.from(name), encoding: String.from(d.asStr()) })
         }
         RawWeight { encoding, shape: v.shape().toVec(), data: v.data() }
     }

@@ -24,7 +24,7 @@ implement<T: Float> RmsNorm<T> {
         RmsNorm { weight, eps, marker: PhantomData }
     }
 
-    public func load(w: &WeightLoader, dim: uint, eps: float32) raises Error -> RmsNorm<T> {
+    public func load(w: &WeightLoader, dim: uint, eps: float32) -> (RmsNorm<T>, error<Error>) {
         RmsNorm.new(w.dense<float32>("weight", &[dim])?, eps)
     }
 
@@ -72,7 +72,7 @@ implement<T: Float> LayerNorm<T> {
     }
 
     /// Loads `weight`, and `bias` if the checkpoint has one.
-    public func load(w: &WeightLoader, dim: uint, eps: float32) raises Error -> LayerNorm<T> {
+    public func load(w: &WeightLoader, dim: uint, eps: float32) -> (LayerNorm<T>, error<Error>) {
         let weight = w.dense<float32>("weight", &[dim])?
         let bias = if w.has("bias") { Some(w.dense<float32>("bias", &[dim])?) } else { None }
         LayerNorm.new(weight, bias, eps)

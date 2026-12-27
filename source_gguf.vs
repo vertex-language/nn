@@ -15,13 +15,14 @@ implement WeightSource for gguf.Checkpoint {
         self.info(name).isSome()
     }
 
-    func get<a>(&a self, name: &string) raises Error -> RawWeight<a> {
-        let v = try { self.tensor(name)? } except e { raise Error.Source(format("{e}")) }
+    func get<a>(&a self, name: &string) -> (RawWeight<a>, error<Error>) {
+        let (v, err) = self.tensor(name)
+        if err != nil { return (nil, Error.Source(format("{err}"))) }
         let encoding = match v.ggmlType() {
             gguf.GgmlType.F32 => Encoding.F32
             gguf.GgmlType.F16 => Encoding.F16
             gguf.GgmlType.BF16 => Encoding.BF16
-            t => raise Error.UnsupportedEncoding { name: String.from(name), encoding: String.from(t.asStr()) }
+            t => return (nil, Error.UnsupportedEncoding { name: String.from(name), encoding: String.from(t.asStr()) })
         }
         RawWeight { encoding, shape: v.shape(), data: v.data() }
     }

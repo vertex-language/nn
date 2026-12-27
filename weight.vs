@@ -43,17 +43,17 @@ public enum Weight {
 
 implement Weight {
     /// Zeros of a type chosen at run time. `name` is for the error.
-    func zeros(encoding: Encoding, shape: &[uint], device: &gpu.Device, name: &string) raises Error -> Weight {
+    func zeros(encoding: Encoding, shape: &[uint], device: &gpu.Device, name: &string) -> (Weight, error<Error>) {
         let on = tensor.on(device)
-        try {
-            match encoding {
-                Encoding.F32 => Weight.F32(on.tryZeros<float32>(shape)?)
-                Encoding.F16 => Weight.F16(on.tryZeros<float16>(shape)?)
-                Encoding.BF16 => Weight.BF16(on.tryZeros<bfloat16>(shape)?)
-            }
-        } except e {
-            raise allocError(e, name, Shape.new(shape).numel() * encoding.size())
+        let (weight, err) = match encoding {
+            Encoding.F32 => on.tryZeros<float32>(shape).map(Weight.F32)
+            Encoding.F16 => on.tryZeros<float16>(shape).map(Weight.F16)
+            Encoding.BF16 => on.tryZeros<bfloat16>(shape).map(Weight.BF16)
         }
+        if err != nil {
+            return (nil, allocError(err, name, Shape.new(shape).numel() * encoding.size()))
+        }
+        weight
     }
 
     /// `Tensor.writeAt`, converting `src`.

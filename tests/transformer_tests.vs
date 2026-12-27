@@ -49,7 +49,7 @@ struct Tiny<T: Float> {
 }
 
 implement<T: Float> Tiny<T> {
-    func load(w: &WeightLoader, config: &AttentionConfig) raises nn.Error -> Tiny<T> {
+    func load(w: &WeightLoader, config: &AttentionConfig) -> (Tiny<T>, error<nn.Error>) {
         let w = w.scope("model")
         var layers: Vec<Block<T>> = Vec.new()
         for i in 0..2 {

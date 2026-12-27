@@ -116,7 +116,7 @@ implement<T: Float> Attention<T> {
 
     /// Loads `q_proj`, `k_proj`, `v_proj` and `o_proj`, with biases where the
     /// checkpoint has them, and `q_norm` and `k_norm` if the config asks.
-    public func load(w: &WeightLoader, config: &AttentionConfig) raises Error -> Attention<T> {
+    public func load(w: &WeightLoader, config: &AttentionConfig) -> (Attention<T>, error<Error>) {
         let (wide, narrow) = (config.heads * config.headDim, config.kvHeads * config.headDim)
         let norms = match config.qkNorm {
             Some(eps) => Some((

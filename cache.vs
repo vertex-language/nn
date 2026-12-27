@@ -64,7 +64,7 @@ public struct KvCache {
 }
 
 implement KvCache {
-    public func new(opts: &CacheOptions, device: &gpu.Device) raises Error -> KvCache {
+    public func new(opts: &CacheOptions, device: &gpu.Device) -> (KvCache, error<Error>) {
         let capacity = opts.initialLen.min(opts.maxLen)
         var layers: Vec<LayerCache> = Vec.withCapacity(opts.layers)
         for _ in 0..opts.layers {
@@ -99,10 +99,10 @@ implement KvCache {
 
     /// Makes room for `extra` more tokens, doubling the capacity as needed.
     /// Call it before each step. An `Err` leaves the cache usable as it was.
-    public func reserve(&mut self, extra: uint) raises Error {
+    public func reserve(&mut self, extra: uint) -> error<Error> {
         let needed = self.len() + extra
         if needed > self.opts.maxLen {
-            raise Error.ContextFull { needed, max: self.opts.maxLen }
+            return Error.ContextFull { needed, max: self.opts.maxLen }
         }
         let have = self.capacity()
         if needed <= have {
@@ -259,7 +259,7 @@ implement KvCache {
     }
 }
 
-func newLayer(opts: &CacheOptions, capacity: uint, device: &gpu.Device) raises Error -> LayerCache {
+func newLayer(opts: &CacheOptions, capacity: uint, device: &gpu.Device) -> (LayerCache, error<Error>) {
     let shape = [opts.batch, capacity, opts.kvHeads, opts.headDim]
     LayerCache {
         keys: Weight.zeros(opts.encoding, &shape, device, "the KV cache")?,

@@ -21,7 +21,7 @@ struct Block<T: Float> {
 }
 
 implement<T: Float> Block<T> {
-    func load(w: &WeightLoader, attention: &AttentionConfig) raises nn.Error -> Block<T> {
+    func load(w: &WeightLoader, attention: &AttentionConfig) -> (Block<T>, error<nn.Error>) {
         Block {
             attnNorm: RmsNorm.load(&w.scope("input_layernorm"), 16, 1e-6)?,
             attn: Attention.load(&w.scope("self_attn"), attention)?,
@@ -44,7 +44,7 @@ struct Model<T: Float> {
 }
 
 implement<T: Float> Model<T> {
-    func load(w: &WeightLoader) raises nn.Error -> Model<T> {
+    func load(w: &WeightLoader) -> (Model<T>, error<nn.Error>) {
         let w = w.scope("model")
         let attention = AttentionConfig.new(16, 4).withKvHeads(2).withHeadDim(6).withQkNorm(1e-6)
         var layers: Vec<Block<T>> = Vec.new()
@@ -60,7 +60,7 @@ implement<T: Float> Model<T> {
     }
 
     /// Reads `ids` after what's in the cache, and scores every next token.
-    func forward(&self, ids: &[uint32], cache: &mut KvCache) raises nn.Error -> Tensor<T> {
+    func forward(&self, ids: &[uint32], cache: &mut KvCache) -> (Tensor<T>, error<nn.Error>) {
         cache.reserve(ids.len())?
         let turn = self.rope.at(cache.len(), ids.len())
         var x: Tensor<T> = self.embed.forward(&tensor.fromSlice(ids, &[1, ids.len()]))

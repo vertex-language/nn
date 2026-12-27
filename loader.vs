@@ -15,7 +15,7 @@ public trait WeightSource {
     /// Every weight in the source, in any order.
     func names(&self) -> Vec<string>
     func contains(&self, name: &string) -> bool
-    func get<a>(&a self, name: &string) raises Error -> RawWeight<a>
+    func get<a>(&a self, name: &string) -> (RawWeight<a>, error<Error>)
 }
 
 /// Loads weights by name from a `WeightSource` onto a device.
@@ -75,7 +75,7 @@ implement<a> WeightLoader<a> {
     }
 
     /// A weight of exactly `shape`, in the type its file has.
-    public func weight(&self, name: &string, shape: &[uint]) raises Error -> Weight {
+    public func weight(&self, name: &string, shape: &[uint]) -> (Weight, error<Error>) {
         let (label, raw) = self.raw(name)?
         checkShape(&label, &raw, shape)?
         self.upload(&label, &raw, raw.data, shape)?
@@ -83,14 +83,14 @@ implement<a> WeightLoader<a> {
 
     /// A weight of exactly `shape`, converted to `T`: for small weights that
     /// aren't worth keeping in the file's type, such as norms and biases.
-    public func dense<T: Float>(&self, name: &string, shape: &[uint]) raises Error -> Tensor<T> {
+    public func dense<T: Float>(&self, name: &string, shape: &[uint]) -> (Tensor<T>, error<Error>) {
         self.weight(name, shape)?.cast<T>()
     }
 
     /// Entries `rows` along the first axis of a weight of exactly `shape`: one
     /// piece of several that a file stores as one, such as Q, K and V. Only
     /// those rows go to the device.
-    public func weightRows(&self, name: &string, rows: Range<uint>, shape: &[uint]) raises Error -> Weight {
+    public func weightRows(&self, name: &string, rows: Range<uint>, shape: &[uint]) -> (Weight, error<Error>) {
         let (label, raw) = self.raw(name)?
         checkShape(&label, &raw, shape)?
         if shape.isEmpty() || rows.start > rows.end || rows.end > shape[0] {
@@ -129,19 +129,19 @@ implement<a> WeightLoader<a> {
 
     /// The weight's bytes, and its name for error messages: the model's name,
     /// and the file's when that's different.
-    func raw(&self, name: &string) raises Error -> (string, RawWeight<a>) {
+    func raw(&self, name: &string) -> (string, RawWeight<a>, error<Error>) {
         let full = self.fullName(name)
         let inSource = self.sourceName(full.asStr())
         let label = if inSource == full { full } else { format("{full} ({inSource} in the file)") }
         if !self.source.contains(inSource.asStr()) {
-            raise Error.MissingWeight(label)
+            return (nil, nil, Error.MissingWeight(label))
         }
         let raw = self.source.get(inSource.asStr())?
         self.used.lock().insert(inSource)
         (label, raw)
     }
 
-    func upload(&self, label: &string, raw: &RawWeight, data: &[uint8], shape: &[uint]) raises Error -> Weight {
+    func upload(&self, label: &string, raw: &RawWeight, data: &[uint8], shape: &[uint]) -> (Weight, error<Error>) {
         match raw.encoding {
             Encoding.F32 => Weight.F32(uploadAs<float32>(self.device, label, data, shape)?)
             Encoding.F16 => Weight.F16(uploadAs<float16>(self.device, label, data, shape)?)
@@ -150,36 +150,36 @@ implement<a> WeightLoader<a> {
     }
 }
 
-func checkShape(label: &string, raw: &RawWeight, shape: &[uint]) raises Error {
+func checkShape(label: &string, raw: &RawWeight, shape: &[uint]) -> error<Error> {
     if &raw.shape[..] != shape {
-        raise Error.ShapeMismatch { name: String.from(label), expected: shape.toVec(), found: raw.shape.clone() }
+        return Error.ShapeMismatch { name: String.from(label), expected: shape.toVec(), found: raw.shape.clone() }
     }
 }
 
 /// `data`, little-endian elements of `S`, as a tensor. Straight from the file
 /// when the bytes are aligned for `S`, and through one copy when they aren't.
-func uploadAs<S: Element>(dev: &gpu.Device, label: &string, data: &[uint8], shape: &[uint]) raises Error -> Tensor<S> {
+func uploadAs<S: Element>(dev: &gpu.Device, label: &string, data: &[uint8], shape: &[uint]) -> (Tensor<S>, error<Error>) {
     let size = sizeOf<S.Storage>()
     if data.len() % size != 0 {
-        raise Error.Source(format("weight {label} has {} bytes, which isn't a whole number of {}", data.len(), S.DTYPE))
+        return (nil, Error.Source(format("weight {label} has {} bytes, which isn't a whole number of {}", data.len(), S.DTYPE)))
     }
     let n = data.len() / size
-    try {
-        if n == 0 {
-            tensor.on(dev).tryUpload<S>(&[], shape)?
-        } else if (data.asPtr() as uint) % size == 0 {
-            // Aligned, in bounds, and any bytes are a valid number.
-            tensor.on(dev).tryUpload<S>(unsafe { slice.fromRawParts(data.asPtr() as *const S.Storage, n) }, shape)?
-        } else {
-            var host: Vec<S.Storage> = Vec.withCapacity(n)
-            for i in 0..n {
-                host.push(unsafe { (data.asPtr().add(i * size) as *const S.Storage).readUnaligned() })
-            }
-            tensor.on(dev).tryUpload<S>(&host[..], shape)?
+    let (uploaded, err) = if n == 0 {
+        tensor.on(dev).tryUpload<S>(&[], shape)
+    } else if (data.asPtr() as uint) % size == 0 {
+        // Aligned, in bounds, and any bytes are a valid number.
+        tensor.on(dev).tryUpload<S>(unsafe { slice.fromRawParts(data.asPtr() as *const S.Storage, n) }, shape)
+    } else {
+        var host: Vec<S.Storage> = Vec.withCapacity(n)
+        for i in 0..n {
+            host.push(unsafe { (data.asPtr().add(i * size) as *const S.Storage).readUnaligned() })
         }
-    } except e {
-        raise allocError(e, label, data.len())
+        tensor.on(dev).tryUpload<S>(&host[..], shape)
     }
+    if err != nil {
+        return (nil, allocError(err, label, data.len()))
+    }
+    uploaded
 }
 
 /// A failed allocation of `needed` bytes for `name`, as an `Error`.

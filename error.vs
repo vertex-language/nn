@@ -2,6 +2,7 @@ package nn
 
 import "tensor"
 import { Debug, Display, Formatter, Error as FmtError } from "fmt"
+import { Error as CoreError } from "error"
 import { Result as CoreResult } from "result"
 
 /// What can go wrong while loading a model or making room for its context.
@@ -24,7 +25,7 @@ public enum Error {
 }
 
 implement Display for Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         let s = match self {
             Error.MissingWeight(name) => format("no weight named {name}")
             Error.ShapeMismatch { name, expected, found } => format("weight {} has shape {:?}, and the model needs {:?}", name, found, expected)
@@ -38,6 +39,8 @@ implement Display for Error {
         f.writeStr(s.asStr())?
     }
 }
+
+implement CoreError for Error {}
 
 /// `Result<T, nn.Error>`.
 public type Result<T> = CoreResult<T, Error>

@@ -16,7 +16,7 @@ implement Embedding {
         Embedding { weight }
     }
 
-    public func load(w: &WeightLoader, vocabulary: uint, dim: uint) raises Error -> Embedding {
+    public func load(w: &WeightLoader, vocabulary: uint, dim: uint) -> (Embedding, error<Error>) {
         Embedding { weight: w.weight("weight", &[vocabulary, dim])? }
     }
 
