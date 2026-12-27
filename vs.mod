@@ -1,6 +1,6 @@
 name = "nn"
 version = "0.1.0"
-vertex = "0.3"
+vertex = "0.4"
 
 deps {
     tensor = "*"
